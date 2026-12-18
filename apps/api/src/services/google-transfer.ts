@@ -10,7 +10,8 @@ import {
   classifyFile,
   type TransferJobDto,
 } from '@televault/shared';
-import { getEnv } from '../config/env.js';
+import { getEnv, requireJwtSecret, requireMasterKey, requireTelegramCreds } from '../config/env.js';
+import { decryptSecret, signWorkerCallbackJwt } from '../security/vault.js';
 import { telegramPool } from '../telegram/client-pool.js';
 import { formatTelegramError, getFloodWaitSeconds } from '../telegram/peer-helpers.js';
 import {
@@ -44,6 +45,7 @@ export function serializeTransferJob(
   job: {
     id: string;
     status: string;
+    workerMode: string;
     targetFolderId: string | null;
     totalFiles: number;
     completedFiles: number;
@@ -71,6 +73,7 @@ export function serializeTransferJob(
   return {
     id: job.id,
     status: job.status,
+    workerMode: job.workerMode === 'COLAB' ? 'COLAB' : 'SERVER',
     targetFolderId: job.targetFolderId,
     totalFiles: job.totalFiles,
     completedFiles: job.completedFiles,
@@ -763,13 +766,97 @@ async function runTransferJob(jobId: string): Promise<void> {
   }
 }
 
+export async function pingColabWorker(
+  url: string,
+  secret: string,
+): Promise<{ online: boolean; version?: string }> {
+  try {
+    const res = await fetch(`${url}/health`, {
+      headers: { 'X-Worker-Secret': secret },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return { online: false };
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      service?: string;
+      version?: string;
+    } | null;
+    if (!json || json.ok !== true || json.service !== 'televault-colab-worker') {
+      return { online: false };
+    }
+    return { online: true, version: json.version };
+  } catch {
+    return { online: false };
+  }
+}
+
+async function resolveColabTelegramCredentials(userId: string, storageChannelId: string): Promise<{
+  apiId: number;
+  apiHash: string;
+  channelId: string;
+  accessHash: string;
+  sessionString?: string;
+  botToken?: string;
+}> {
+  const env = getEnv();
+  const { apiId, apiHash } = requireTelegramCreds(env);
+  const masterKey = requireMasterKey(env);
+
+  const channel = await prisma.storageChannel.findFirst({
+    where: { id: storageChannelId, userId },
+  });
+  if (!channel) {
+    throw new Error('Storage channel not found');
+  }
+
+  // Prefer an active BotWorker so user's personal MTProto session stays on the server
+  const botAccess = await prisma.botChannelAccess.findFirst({
+    where: {
+      storageChannelId: channel.id,
+      botWorker: {
+        userId,
+        isActive: true,
+        OR: [{ floodWaitUntil: null }, { floodWaitUntil: { lte: new Date() } }],
+      },
+    },
+    include: { botWorker: true },
+    orderBy: { botWorker: { lastUsedAt: 'asc' } },
+  });
+
+  if (botAccess) {
+    const botToken = decryptSecret(botAccess.botWorker.encryptedToken, masterKey);
+    const sessionString = botAccess.botWorker.encryptedSess
+      ? decryptSecret(botAccess.botWorker.encryptedSess, masterKey)
+      : undefined;
+    return {
+      apiId,
+      apiHash,
+      channelId: channel.telegramChannelId.toString(),
+      accessHash: botAccess.botAccessHash,
+      sessionString,
+      botToken,
+    };
+  }
+
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  return {
+    apiId,
+    apiHash,
+    channelId: channel.telegramChannelId.toString(),
+    accessHash: channel.accessHash,
+    sessionString: decryptSecret(user.encryptedSession, masterKey),
+  };
+}
+
 export async function startGoogleTransferJob(
   userId: string,
   input: {
     items: Array<{ id: string; name: string; mimeType: string; sizeBytes?: string }>;
     targetFolderId: string | null;
     storageChannelId?: string;
+    useColabWorker?: boolean;
   },
+  callbackBaseUrl: string,
 ): Promise<TransferJobDto> {
   const channel = input.storageChannelId
     ? await prisma.storageChannel.findFirst({
@@ -793,6 +880,25 @@ export async function startGoogleTransferJob(
     }
   }
 
+  const env = getEnv();
+  const googleAccount = await prisma.googleDriveAccount.findUnique({ where: { userId } });
+  const hasColabConfig = Boolean(
+    googleAccount?.colabWorkerUrl && googleAccount?.encryptedColabSecret,
+  );
+  const useColab = input.useColabWorker !== false && hasColabConfig;
+
+  let colabCreds: { url: string; secret: string } | null = null;
+  if (useColab && googleAccount?.colabWorkerUrl && googleAccount?.encryptedColabSecret) {
+    const secret = decryptSecret(googleAccount.encryptedColabSecret, requireMasterKey(env));
+    const health = await pingColabWorker(googleAccount.colabWorkerUrl, secret);
+    if (!health.online) {
+      throw new Error(
+        'Your Colab Turbo Worker is offline. Re-run the Colab notebook cell and paste the new link, or uncheck Colab mode.',
+      );
+    }
+    colabCreds = { url: googleAccount.colabWorkerUrl, secret };
+  }
+
   const accessToken = await getValidGoogleAccessToken(userId);
   const expandedFiles = await expandGoogleSelection(
     userId,
@@ -812,6 +918,7 @@ export async function startGoogleTransferJob(
       userId,
       storageChannelId: channel.id,
       targetFolderId: input.targetFolderId,
+      workerMode: colabCreds ? 'COLAB' : 'SERVER',
       status: 'QUEUED',
       totalFiles: expandedFiles.length,
       totalBytes,
@@ -829,6 +936,61 @@ export async function startGoogleTransferJob(
     include: { items: { orderBy: { createdAt: 'asc' } } },
   });
 
+  if (colabCreds) {
+    try {
+      const telegram = await resolveColabTelegramCredentials(userId, channel.id);
+      const callbackToken = await signWorkerCallbackJwt(
+        { jobId: job.id, userId },
+        requireJwtSecret(env),
+      );
+
+      const dispatchRes = await fetch(`${colabCreds.url}/jobs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Worker-Secret': colabCreds.secret,
+        },
+        body: JSON.stringify({
+          jobId: job.id,
+          callbackBaseUrl: callbackBaseUrl.replace(/\/+$/, ''),
+          callbackToken,
+          maxPartBytes: env.MAX_TELEGRAM_PART_BYTES,
+          googleAccessToken: accessToken,
+          telegram,
+          items: job.items.map((it) => ({
+            itemId: it.id,
+            googleFileId: it.googleFileId,
+            name: it.name,
+            mimeType: it.mimeType,
+            sizeBytes: it.sizeBytes.toString(),
+          })),
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (!dispatchRes.ok) {
+        const errText = await dispatchRes.text().catch(() => '');
+        throw new Error(`Colab worker rejected job (${dispatchRes.status}): ${errText.slice(0, 180)}`);
+      }
+
+      const runningJob = await prisma.transferJob.update({
+        where: { id: job.id },
+        data: { status: 'RUNNING' },
+        include: { items: { orderBy: { createdAt: 'asc' } } },
+      });
+      return serializeTransferJob(runningJob);
+    } catch (err) {
+      await prisma.transferJob.update({
+        where: { id: job.id },
+        data: {
+          status: 'FAILED',
+          error: err instanceof Error ? err.message : 'Failed to dispatch job to Colab worker',
+        },
+      });
+      throw err;
+    }
+  }
+
   void runTransferJob(job.id);
   return serializeTransferJob(job);
 }
@@ -839,6 +1001,22 @@ export async function cancelGoogleTransferJob(userId: string, jobId: string): Pr
   });
   if (!job) {
     throw new Error('Transfer job not found');
+  }
+
+  if (job.workerMode === 'COLAB') {
+    const account = await prisma.googleDriveAccount.findUnique({ where: { userId } });
+    if (account?.colabWorkerUrl && account.encryptedColabSecret) {
+      try {
+        const secret = decryptSecret(account.encryptedColabSecret, requireMasterKey(getEnv()));
+        await fetch(`${account.colabWorkerUrl}/jobs/${encodeURIComponent(jobId)}/cancel`, {
+          method: 'POST',
+          headers: { 'X-Worker-Secret': secret },
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        // Proceed with DB cancellation even if Colab tab already closed
+      }
+    }
   }
 
   const controller = activeJobAborters.get(jobId);
@@ -855,5 +1033,183 @@ export async function cancelGoogleTransferJob(userId: string, jobId: string): Pr
         data: { status: 'CANCELLED', currentFileName: null },
       }),
     ]);
+  }
+}
+
+export async function handleWorkerCallbackEvent(
+  jobId: string,
+  userId: string,
+  event:
+    | {
+        type: 'progress';
+        itemId: string;
+        itemName?: string;
+        progressPercent: number;
+        itemBytesDone?: string;
+      }
+    | {
+        type: 'item_complete';
+        itemId: string;
+        fileName: string;
+        mimeType: string;
+        sizeBytes: string;
+        sha256?: string | null;
+        parts: Array<{
+          partIndex: number;
+          telegramMessageId: number;
+          sizeBytes: string;
+          offsetStart: string;
+          offsetEnd: string;
+        }>;
+      }
+    | {
+        type: 'item_failed';
+        itemId: string;
+        error: string;
+      }
+    | {
+        type: 'job_finish';
+        status: 'COMPLETED' | 'FAILED' | 'CANCELLED';
+        error?: string;
+      },
+): Promise<void> {
+  const job = await prisma.transferJob.findFirst({
+    where: { id: jobId, userId },
+  });
+  if (!job) {
+    throw new Error('Transfer job not found');
+  }
+
+  if (event.type === 'progress') {
+    const clampedPct = Math.max(0, Math.min(99, Math.round(event.progressPercent)));
+    await prisma.transferJobItem.updateMany({
+      where: { id: event.itemId, jobId },
+      data: { status: 'TRANSFERRING', progressPercent: clampedPct },
+    });
+
+    const completedAgg = await prisma.transferJobItem.aggregate({
+      where: { jobId, status: 'COMPLETED' },
+      _sum: { sizeBytes: true },
+    });
+    const baseBytes = completedAgg._sum.sizeBytes ?? 0n;
+    const activeBytes = event.itemBytesDone ? BigInt(event.itemBytesDone) : 0n;
+
+    await prisma.transferJob.update({
+      where: { id: jobId },
+      data: {
+        status: 'RUNNING',
+        ...(event.itemName ? { currentFileName: event.itemName } : {}),
+        transferredBytes: baseBytes + activeBytes,
+      },
+    });
+    return;
+  }
+
+  if (event.type === 'item_complete') {
+    const item = await prisma.transferJobItem.findFirst({
+      where: { id: event.itemId, jobId },
+    });
+    if (!item || item.status === 'COMPLETED') return;
+
+    const totalSize = BigInt(event.sizeBytes);
+    const classified = classifyFile(event.fileName, event.mimeType);
+
+    await prisma.$transaction(async (tx) => {
+      const createdFile = await tx.file.create({
+        data: {
+          userId,
+          storageChannelId: job.storageChannelId,
+          folderId: item.targetFolderId,
+          name: event.fileName,
+          extension: classified.extension,
+          mimeType: classified.normalizedMime,
+          category: classified.category,
+          sizeBytes: totalSize,
+          sha256: event.sha256 ?? null,
+          parts: {
+            create: event.parts.map((p) => ({
+              partIndex: p.partIndex,
+              telegramMessageId: p.telegramMessageId,
+              sizeBytes: BigInt(p.sizeBytes),
+              offsetStart: BigInt(p.offsetStart),
+              offsetEnd: BigInt(p.offsetEnd),
+            })),
+          },
+        },
+        select: { id: true },
+      });
+
+      await tx.transferJobItem.update({
+        where: { id: item.id },
+        data: {
+          status: 'COMPLETED',
+          progressPercent: 100,
+          sizeBytes: totalSize,
+          televaultFileId: createdFile.id,
+        },
+      });
+
+      const [completedCount, sumRes] = await Promise.all([
+        tx.transferJobItem.count({ where: { jobId, status: 'COMPLETED' } }),
+        tx.transferJobItem.aggregate({
+          where: { jobId, status: 'COMPLETED' },
+          _sum: { sizeBytes: true },
+        }),
+      ]);
+
+      await tx.transferJob.update({
+        where: { id: jobId },
+        data: {
+          completedFiles: completedCount,
+          transferredBytes: sumRes._sum.sizeBytes ?? 0n,
+        },
+      });
+    });
+    return;
+  }
+
+  if (event.type === 'item_failed') {
+    await prisma.transferJobItem.updateMany({
+      where: { id: event.itemId, jobId },
+      data: { status: 'FAILED', error: event.error.slice(0, 500) },
+    });
+    const failedCount = await prisma.transferJobItem.count({
+      where: { jobId, status: 'FAILED' },
+    });
+    await prisma.transferJob.update({
+      where: { id: jobId },
+      data: { failedFiles: failedCount },
+    });
+    return;
+  }
+
+  if (event.type === 'job_finish') {
+    const [completedCount, failedCount, sumRes] = await Promise.all([
+      prisma.transferJobItem.count({ where: { jobId, status: 'COMPLETED' } }),
+      prisma.transferJobItem.count({ where: { jobId, status: 'FAILED' } }),
+      prisma.transferJobItem.aggregate({
+        where: { jobId, status: 'COMPLETED' },
+        _sum: { sizeBytes: true },
+      }),
+    ]);
+
+    if (event.status === 'CANCELLED') {
+      await prisma.transferJobItem.updateMany({
+        where: { jobId, status: { in: ['PENDING', 'TRANSFERRING'] } },
+        data: { status: 'CANCELLED', error: 'Cancelled by user' },
+      });
+    }
+
+    await prisma.transferJob.update({
+      where: { id: jobId },
+      data: {
+        status: event.status,
+        currentFileName: null,
+        completedFiles: completedCount,
+        failedFiles: failedCount,
+        transferredBytes: sumRes._sum.sizeBytes ?? 0n,
+        ...(event.error ? { error: event.error.slice(0, 500) } : {}),
+      },
+    });
   }
 }

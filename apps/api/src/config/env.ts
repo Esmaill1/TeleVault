@@ -41,6 +41,7 @@ const EnvSchema = z.object({
   GOOGLE_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   GOOGLE_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   GOOGLE_REDIRECT_URI: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  API_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;

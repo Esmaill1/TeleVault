@@ -3,6 +3,7 @@ import type {
   BreadcrumbItem,
   BrowseResponseDto,
   ChannelDto,
+  ColabWorkerStatusDto,
   DriveStatsDto,
   FileCategory,
   FileDto,
@@ -406,6 +407,7 @@ export const api = {
   startGoogleTransfer: (payload: {
     items: Array<{ id: string; name: string; mimeType: string; sizeBytes?: string }>;
     targetFolderId: string | null;
+    useColabWorker?: boolean;
   }) =>
     apiFetch<{ job: TransferJobDto }>('/api/integrations/google/transfers', {
       method: 'POST',
@@ -416,4 +418,11 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/integrations/google/transfers/${id}/cancel`, {
       method: 'POST',
     }),
+  connectColabWorker: (workerLink: string) =>
+    apiFetch<{ colabWorker: ColabWorkerStatusDto }>('/api/integrations/google/worker', {
+      method: 'POST',
+      body: JSON.stringify({ workerLink }),
+    }),
+  disconnectColabWorker: () =>
+    apiFetch<{ ok: boolean }>('/api/integrations/google/worker', { method: 'DELETE' }),
 };

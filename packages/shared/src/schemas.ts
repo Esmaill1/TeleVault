@@ -142,6 +142,10 @@ export const GoogleAuthUrlSchema = z.object({
   returnTo: z.string().trim().optional(),
 });
 
+export const ConnectColabWorkerSchema = z.object({
+  workerLink: z.string().trim().min(10).max(512),
+});
+
 export const StartGoogleTransferSchema = z.object({
   items: z
     .array(
@@ -156,6 +160,7 @@ export const StartGoogleTransferSchema = z.object({
     .max(200),
   targetFolderId: z.string().nullable().optional().default(null),
   storageChannelId: z.string().optional(),
+  useColabWorker: z.boolean().optional().default(true),
 });
 
 // --- Serialized DTOs ---
@@ -330,11 +335,19 @@ export interface UploadStatusDto {
   error?: string;
 }
 
+export interface ColabWorkerStatusDto {
+  configured: boolean;
+  url: string | null;
+  online: boolean;
+  version?: string;
+}
+
 export interface GoogleStatusDto {
   configured: boolean;
   connected: boolean;
   email: string | null;
   callbackUrl: string;
+  colabWorker: ColabWorkerStatusDto;
 }
 
 export interface GoogleDriveItemDto {
@@ -365,6 +378,7 @@ export interface TransferJobItemDto {
 export interface TransferJobDto {
   id: string;
   status: string;
+  workerMode: 'SERVER' | 'COLAB';
   targetFolderId: string | null;
   totalFiles: number;
   completedFiles: number;

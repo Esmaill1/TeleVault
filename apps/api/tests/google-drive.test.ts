@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { signGoogleOAuthState, verifyGoogleOAuthState } from '../src/security/vault.js';
+import {
+  signGoogleOAuthState,
+  signWorkerCallbackJwt,
+  verifyGoogleOAuthState,
+  verifyWorkerCallbackJwt,
+} from '../src/security/vault.js';
+import { parseColabWorkerLink } from '../src/services/colab-worker-utils.js';
 import {
   getGoogleWorkspaceExport,
   isAllowedReturnOrigin,
@@ -53,6 +59,56 @@ describe('Google Drive transfer helpers', () => {
 
     await expect(
       verifyGoogleOAuthState(state, 'wrong-secret-wrong-secret-wrong-secret'),
+    ).rejects.toThrow();
+  });
+
+  it('parses Colab worker tunnel links with hash or query secrets and enforces SSRF rules', () => {
+    const hashParsed = parseColabWorkerLink(
+      'https://fast-tunnel-123.trycloudflare.com/#secret=abcdef0123456789abcdef',
+    );
+    expect(hashParsed).toEqual({
+      url: 'https://fast-tunnel-123.trycloudflare.com',
+      secret: 'abcdef0123456789abcdef',
+    });
+
+    const queryParsed = parseColabWorkerLink(
+      'https://demo.trycloudflare.com?secret=xyz_1234567890123456',
+    );
+    expect(queryParsed).toEqual({
+      url: 'https://demo.trycloudflare.com',
+      secret: 'xyz_1234567890123456',
+    });
+
+    // Rejects private/local URLs in production mode
+    expect(() =>
+      parseColabWorkerLink('http://127.0.0.1:8787#secret=abcdef0123456789abcdef', false),
+    ).toThrow();
+    expect(() =>
+      parseColabWorkerLink('https://169.254.169.254/#secret=abcdef0123456789abcdef', false),
+    ).toThrow();
+
+    // Allows localhost only when allowLocalHttp=true (dev)
+    expect(
+      parseColabWorkerLink('http://localhost:8787/#secret=abcdef0123456789abcdef', true),
+    ).toEqual({
+      url: 'http://localhost:8787',
+      secret: 'abcdef0123456789abcdef',
+    });
+
+    // Rejects short secrets
+    expect(() =>
+      parseColabWorkerLink('https://demo.trycloudflare.com#secret=short'),
+    ).toThrow();
+  });
+
+  it('signs and verifies Colab worker callback JWTs', async () => {
+    const jwt = await signWorkerCallbackJwt({ jobId: 'job_1', userId: 'usr_9' }, jwtSecret);
+    expect(await verifyWorkerCallbackJwt(jwt, jwtSecret)).toEqual({
+      jobId: 'job_1',
+      userId: 'usr_9',
+    });
+    await expect(
+      verifyWorkerCallbackJwt(jwt, 'different-secret-different-secret-1234'),
     ).rejects.toThrow();
   });
 });

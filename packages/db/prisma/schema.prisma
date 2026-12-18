@@ -200,6 +200,8 @@ model GoogleDriveAccount {
   encryptedAccessToken  String
   encryptedRefreshToken String
   tokenExpiresAt        DateTime
+  colabWorkerUrl        String?
+  encryptedColabSecret  String?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 }
@@ -210,6 +212,7 @@ model TransferJob {
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   storageChannelId String
   targetFolderId   String?
+  workerMode       String            @default("SERVER")
   status           String            @default("QUEUED")
   totalFiles       Int               @default(0)
   completedFiles   Int               @default(0)

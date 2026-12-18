@@ -26,6 +26,7 @@ import {
   Square,
   Unlink,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatBytes, formatDateShort } from '@/lib/format';
@@ -51,11 +52,15 @@ export default function GoogleDriveImportPage() {
   const [tvFolders, setTvFolders] = useState<FolderDto[]>([]);
   const [targetFolderId, setTargetFolderId] = useState<string>('');
 
-  // Transfer jobs
+  // Transfer jobs + Colab Turbo Worker
   const [jobs, setJobs] = useState<TransferJobDto[]>([]);
   const [expandedJobIds, setExpandedJobIds] = useState<Set<string>>(new Set());
   const [startingTransfer, setStartingTransfer] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [workerLinkInput, setWorkerLinkInput] = useState('');
+  const [connectingWorker, setConnectingWorker] = useState(false);
+  const [useColabWorker, setUseColabWorker] = useState(true);
+  const [showColabHelp, setShowColabHelp] = useState(false);
 
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -215,6 +220,7 @@ export default function GoogleDriveImportPage() {
       const res = await api.startGoogleTransfer({
         items: selectedItems,
         targetFolderId: targetFolderId || null,
+        useColabWorker: status?.colabWorker.online ? useColabWorker : false,
       });
       setJobs((prev) => [res.job, ...prev]);
       setSelectedIds(new Set());
@@ -230,6 +236,37 @@ export default function GoogleDriveImportPage() {
     } finally {
       setStartingTransfer(false);
     }
+  };
+
+  const handleConnectWorker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workerLinkInput.trim()) return;
+    setConnectingWorker(true);
+    setNotice(null);
+    try {
+      const res = await api.connectColabWorker(workerLinkInput.trim());
+      setStatus((prev) => (prev ? { ...prev, colabWorker: res.colabWorker } : prev));
+      setWorkerLinkInput('');
+      setUseColabWorker(true);
+      setNotice({
+        type: 'success',
+        text: 'Colab Turbo Worker connected! Transfers will stream at Google datacenter speed with 0 Render bandwidth.',
+      });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not connect Colab worker',
+      });
+    } finally {
+      setConnectingWorker(false);
+    }
+  };
+
+  const handleDisconnectWorker = async () => {
+    await api.disconnectColabWorker();
+    setStatus((prev) =>
+      prev ? { ...prev, colabWorker: { configured: false, url: null, online: false } } : prev,
+    );
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -342,8 +379,118 @@ export default function GoogleDriveImportPage() {
           </button>
         </div>
       ) : (
-        /* Connected: Browser + Transfer Controls */
-        <div className="space-y-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <div className="space-y-4">
+          {/* Colab Turbo Worker Panel */}
+          <section className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl bg-amber-500/10 p-2 text-amber-600 dark:text-amber-400">
+                  <Zap className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold">Colab Turbo Worker (0 Render Bandwidth)</h2>
+                    {status.colabWorker.online ? (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Online
+                      </span>
+                    ) : status.colabWorker.configured ? (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600">
+                        Offline
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                        Optional
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Run <span className="font-mono">colab/televault_worker.ipynb</span> in Google
+                    Colab and paste its tunnel link once—no Telegram or Google login inside Colab.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowColabHelp((v) => !v)}
+                className="text-xs font-semibold text-blue-600 hover:underline"
+              >
+                {showColabHelp ? 'Hide steps' : 'How to get link'}
+              </button>
+            </div>
+
+            {showColabHelp && (
+              <ol className="list-inside list-decimal space-y-1 rounded-xl bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+                <li>
+                  Upload or open <span className="font-mono">colab/televault_worker.ipynb</span> in{' '}
+                  <a
+                    href="https://colab.research.google.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-blue-600 hover:underline"
+                  >
+                    Google Colab
+                  </a>
+                  .
+                </li>
+                <li>Click the Play button on the single cell and wait ~20 seconds.</li>
+                <li>
+                  Copy the printed <span className="font-mono">https://....trycloudflare.com#secret=...</span>{' '}
+                  link and paste it below. TeleVault passes scoped credentials directly when you start a transfer.
+                </li>
+              </ol>
+            )}
+
+            <form onSubmit={handleConnectWorker} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={workerLinkInput}
+                onChange={(e) => setWorkerLinkInput(e.target.value)}
+                placeholder={
+                  status.colabWorker.url
+                    ? `Current: ${status.colabWorker.url} — paste a new link to update`
+                    : 'Paste https://xxxx.trycloudflare.com#secret=...'
+                }
+                className="min-w-[240px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 font-mono text-xs outline-none focus:border-blue-600"
+              />
+              <button
+                type="submit"
+                disabled={connectingWorker || !workerLinkInput.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {connectingWorker ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                Connect Worker
+              </button>
+              {status.colabWorker.configured && (
+                <button
+                  type="button"
+                  onClick={() => void handleDisconnectWorker()}
+                  className="rounded-xl border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                >
+                  Remove
+                </button>
+              )}
+            </form>
+
+            {status.colabWorker.online && (
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                <input
+                  type="checkbox"
+                  checked={useColabWorker}
+                  onChange={(e) => setUseColabWorker(e.target.checked)}
+                />
+                Route transfers through Colab Turbo Worker (0 Render outbound bandwidth)
+              </label>
+            )}
+          </section>
+
+          {/* Connected: Browser + Transfer Controls */}
+          <div className="space-y-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[220px] max-w-md">
@@ -532,6 +679,7 @@ export default function GoogleDriveImportPage() {
             </div>
           )}
         </div>
+        </div>
       )}
 
       {/* Transfer Jobs Queue / History */}
@@ -574,6 +722,12 @@ export default function GoogleDriveImportPage() {
                         >
                           {job.status}
                         </span>
+                        {job.workerMode === 'COLAB' && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600">
+                            <Zap className="h-2.5 w-2.5" />
+                            Colab Turbo
+                          </span>
+                        )}
                         <span className="font-semibold">
                           {job.completedFiles}/{job.totalFiles} files
                           {job.failedFiles > 0 ? ` (${job.failedFiles} failed)` : ''}

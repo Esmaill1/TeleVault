@@ -106,6 +106,13 @@ TeleVault gives you a modern multi-user cloud drive interface (folders, instant 
 4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` on your API (`.env` / Render env vars).
 5. Open **Google Drive** in the TeleVault sidebar, connect your Google account, pick files or folders, and click **Transfer Selected**.
 
+### 5. Zero-Bandwidth Migrations via Colab Turbo Worker (`colab/televault_worker.ipynb`)
+To migrate tens or hundreds of gigabytes from Google Drive → Telegram **without using Render bandwidth or your home internet**:
+1. Open [colab/televault_worker.ipynb](colab/televault_worker.ipynb) in [Google Colab](https://colab.research.google.com/) and run the single cell.
+2. Wait ~20s — it prints a temporary tunnel link (`https://....trycloudflare.com#secret=...`) with **no manual login required in Colab**.
+3. Paste that link into **TeleVault → Google Drive → Colab Turbo Worker** and click **Connect Worker**.
+4. Select any Google Drive files or folders in TeleVault and transfer — Colab streams Google Drive → Telegram directly at datacenter speed and sends only tiny JSON progress/metadata callbacks back to your API.
+
 ---
 
 ## Scripts

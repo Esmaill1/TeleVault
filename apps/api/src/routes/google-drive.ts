@@ -1,8 +1,10 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { prisma } from '@televault/db';
 import {
+  ConnectColabWorkerSchema,
   GoogleAuthUrlSchema,
   StartGoogleTransferSchema,
+  type ColabWorkerStatusDto,
   type GoogleStatusDto,
 } from '@televault/shared';
 import {
@@ -13,10 +15,13 @@ import {
 } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
+  decryptSecret,
   encryptSecret,
   signGoogleOAuthState,
   verifyGoogleOAuthState,
+  verifyWorkerCallbackJwt,
 } from '../security/vault.js';
+import { parseColabWorkerLink } from '../services/colab-worker-utils.js';
 import {
   buildGoogleAuthUrl,
   exchangeGoogleCode,
@@ -26,6 +31,8 @@ import {
 import { isAllowedReturnOrigin } from '../services/google-drive-utils.js';
 import {
   cancelGoogleTransferJob,
+  handleWorkerCallbackEvent,
+  pingColabWorker,
   serializeTransferJob,
   startGoogleTransferJob,
 } from '../services/google-transfer.js';
@@ -36,24 +43,141 @@ function appendRedirectParam(baseUrl: string, key: string, value: string): strin
   return url.toString();
 }
 
+function resolveCallbackBaseUrl(req: FastifyRequest): string {
+  const env = getEnv();
+  if (env.API_PUBLIC_URL) {
+    return env.API_PUBLIC_URL.replace(/\/+$/, '');
+  }
+  if (env.GOOGLE_REDIRECT_URI) {
+    try {
+      return new URL(env.GOOGLE_REDIRECT_URI).origin;
+    } catch {
+      // fall through
+    }
+  }
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof protoHeader === 'string' && protoHeader.length > 0
+      ? protoHeader.split(',')[0].trim()
+      : req.protocol;
+  const hostHeader = req.headers['x-forwarded-host'] ?? req.headers.host;
+  const host =
+    typeof hostHeader === 'string' && hostHeader.length > 0
+      ? hostHeader.split(',')[0].trim()
+      : `localhost:${env.API_PORT}`;
+  return `${proto}://${host}`;
+}
+
+async function authenticateWorkerCallback(
+  req: FastifyRequest,
+): Promise<{ jobId: string; userId: string } | null> {
+  const auth = req.headers.authorization;
+  if (!auth || !auth.startsWith('Bearer ')) return null;
+  try {
+    return await verifyWorkerCallbackJwt(auth.slice(7).trim(), requireJwtSecret(getEnv()));
+  } catch {
+    return null;
+  }
+}
+
 export async function googleDriveRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/integrations/google/status', { preHandler: [requireAuth] }, async (_req, reply) => {
+  app.get('/api/integrations/google/status', { preHandler: [requireAuth] }, async (req, reply) => {
     const env = getEnv();
     const cfg = getGoogleOAuthConfig(env);
     const account = await prisma.googleDriveAccount.findUnique({
-      where: { userId: _req.userId },
-      select: { email: true },
+      where: { userId: req.userId },
+      select: { email: true, colabWorkerUrl: true, encryptedColabSecret: true },
     });
 
     const callbackUrl =
       cfg?.redirectUri ?? `http://localhost:${env.API_PORT}/api/integrations/google/callback`;
+
+    let colabWorker: ColabWorkerStatusDto = {
+      configured: false,
+      url: null,
+      online: false,
+    };
+
+    if (account?.colabWorkerUrl && account.encryptedColabSecret) {
+      const secret = decryptSecret(account.encryptedColabSecret, requireMasterKey(env));
+      const health = await pingColabWorker(account.colabWorkerUrl, secret);
+      colabWorker = {
+        configured: true,
+        url: account.colabWorkerUrl,
+        online: health.online,
+        version: health.version,
+      };
+    }
 
     return reply.send({
       configured: Boolean(cfg),
       connected: Boolean(account),
       email: account?.email ?? null,
       callbackUrl,
+      colabWorker,
     } satisfies GoogleStatusDto);
+  });
+
+  app.post('/api/integrations/google/worker', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = ConnectColabWorkerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid Colab worker link',
+      });
+    }
+
+    const account = await prisma.googleDriveAccount.findUnique({
+      where: { userId: req.userId },
+      select: { id: true },
+    });
+    if (!account) {
+      return reply.code(400).send({
+        error: 'Connect your Google Drive account first before attaching a Colab worker',
+      });
+    }
+
+    const env = getEnv();
+    let parsedLink: { url: string; secret: string };
+    try {
+      parsedLink = parseColabWorkerLink(parsed.data.workerLink, env.NODE_ENV !== 'production');
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Invalid Colab worker link',
+      });
+    }
+
+    const health = await pingColabWorker(parsedLink.url, parsedLink.secret);
+    if (!health.online) {
+      return reply.code(400).send({
+        error:
+          'Could not reach Colab Turbo Worker at that URL. Ensure the Colab cell is running and printed the trycloudflare link.',
+      });
+    }
+
+    await prisma.googleDriveAccount.update({
+      where: { userId: req.userId },
+      data: {
+        colabWorkerUrl: parsedLink.url,
+        encryptedColabSecret: encryptSecret(parsedLink.secret, requireMasterKey(env)),
+      },
+    });
+
+    return reply.send({
+      colabWorker: {
+        configured: true,
+        url: parsedLink.url,
+        online: true,
+        version: health.version,
+      } satisfies ColabWorkerStatusDto,
+    });
+  });
+
+  app.delete('/api/integrations/google/worker', { preHandler: [requireAuth] }, async (req, reply) => {
+    await prisma.googleDriveAccount.updateMany({
+      where: { userId: req.userId },
+      data: { colabWorkerUrl: null, encryptedColabSecret: null },
+    });
+    return reply.send({ ok: true });
   });
 
   app.post('/api/integrations/google/auth-url', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -169,7 +293,11 @@ export async function googleDriveRoutes(app: FastifyInstance): Promise<void> {
     }
 
     try {
-      const job = await startGoogleTransferJob(req.userId, parsed.data);
+      const job = await startGoogleTransferJob(
+        req.userId,
+        parsed.data,
+        resolveCallbackBaseUrl(req),
+      );
       return reply.code(202).send({ job });
     } catch (err) {
       return reply.code(400).send({
@@ -218,4 +346,41 @@ export async function googleDriveRoutes(app: FastifyInstance): Promise<void> {
       }
     },
   );
+
+  // --- Colab Worker Callback Endpoints (authenticated via job-scoped JWT) ---
+  app.post('/api/integrations/google/worker-callback/event', async (req, reply) => {
+    const claims = await authenticateWorkerCallback(req);
+    if (!claims) {
+      return reply.code(401).send({ error: 'Invalid worker callback token' });
+    }
+
+    try {
+      await handleWorkerCallbackEvent(
+        claims.jobId,
+        claims.userId,
+        req.body as Parameters<typeof handleWorkerCallbackEvent>[2],
+      );
+      return reply.send({ ok: true });
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Callback processing failed',
+      });
+    }
+  });
+
+  app.post('/api/integrations/google/worker-callback/refresh-token', async (req, reply) => {
+    const claims = await authenticateWorkerCallback(req);
+    if (!claims) {
+      return reply.code(401).send({ error: 'Invalid worker callback token' });
+    }
+
+    try {
+      const accessToken = await getValidGoogleAccessToken(claims.userId);
+      return reply.send({ accessToken });
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Could not refresh Google access token',
+      });
+    }
+  });
 }

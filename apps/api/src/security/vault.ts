@@ -119,6 +119,34 @@ export async function verifyGoogleOAuthState(
   return { userId: payload.sub, returnTo: payload.returnTo };
 }
 
+export async function signWorkerCallbackJwt(
+  data: { jobId: string; userId: string },
+  secret: string,
+): Promise<string> {
+  const key = new TextEncoder().encode(secret);
+  return new SignJWT({ sub: data.userId, jobId: data.jobId, scope: 'worker_callback' })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('12h')
+    .sign(key);
+}
+
+export async function verifyWorkerCallbackJwt(
+  token: string,
+  secret: string,
+): Promise<{ jobId: string; userId: string }> {
+  const key = new TextEncoder().encode(secret);
+  const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] });
+  if (
+    payload.scope !== 'worker_callback' ||
+    typeof payload.sub !== 'string' ||
+    typeof payload.jobId !== 'string'
+  ) {
+    throw new Error('Invalid worker callback token');
+  }
+  return { userId: payload.sub, jobId: payload.jobId };
+}
+
 export async function hashPassword(plain: string): Promise<string> {
   return bcrypt.hash(plain, 10);
 }
