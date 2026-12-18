@@ -66,7 +66,10 @@ export default function GoogleDriveImportPage() {
     setLoadingStatus(true);
     try {
       const s = await api.getGoogleStatus();
-      setStatus(s);
+      setStatus({
+        ...s,
+        colabWorker: s.colabWorker ?? { configured: false, url: null, online: false },
+      });
     } catch (err) {
       setNotice({
         type: 'error',
@@ -220,7 +223,7 @@ export default function GoogleDriveImportPage() {
       const res = await api.startGoogleTransfer({
         items: selectedItems,
         targetFolderId: targetFolderId || null,
-        useColabWorker: status?.colabWorker.online ? useColabWorker : false,
+        useColabWorker: status?.colabWorker?.online ? useColabWorker : false,
       });
       setJobs((prev) => [res.job, ...prev]);
       setSelectedIds(new Set());
@@ -273,6 +276,8 @@ export default function GoogleDriveImportPage() {
     e.preventDefault();
     void loadGoogleFiles({ folderId: gFolderId, q: gSearch });
   };
+
+  const colabWorker = status?.colabWorker ?? { configured: false, url: null, online: false };
 
   if (loadingStatus) {
     return (
@@ -390,11 +395,11 @@ export default function GoogleDriveImportPage() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h2 className="text-sm font-semibold">Colab Turbo Worker (0 Render Bandwidth)</h2>
-                    {status.colabWorker.online ? (
+                    {colabWorker.online ? (
                       <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                         Online
                       </span>
-                    ) : status.colabWorker.configured ? (
+                    ) : colabWorker.configured ? (
                       <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600">
                         Offline
                       </span>
@@ -448,8 +453,8 @@ export default function GoogleDriveImportPage() {
                 value={workerLinkInput}
                 onChange={(e) => setWorkerLinkInput(e.target.value)}
                 placeholder={
-                  status.colabWorker.url
-                    ? `Current: ${status.colabWorker.url} — paste a new link to update`
+                  colabWorker.url
+                    ? `Current: ${colabWorker.url} — paste a new link to update`
                     : 'Paste https://xxxx.trycloudflare.com#secret=...'
                 }
                 className="min-w-[240px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 font-mono text-xs outline-none focus:border-blue-600"
@@ -466,7 +471,7 @@ export default function GoogleDriveImportPage() {
                 )}
                 Connect Worker
               </button>
-              {status.colabWorker.configured && (
+              {colabWorker.configured && (
                 <button
                   type="button"
                   onClick={() => void handleDisconnectWorker()}
@@ -477,7 +482,7 @@ export default function GoogleDriveImportPage() {
               )}
             </form>
 
-            {status.colabWorker.online && (
+            {colabWorker.online && (
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
                 <input
                   type="checkbox"
