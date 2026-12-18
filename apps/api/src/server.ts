@@ -7,6 +7,7 @@ import { authRoutes } from './routes/auth.js';
 import { botRoutes } from './routes/bots.js';
 import { channelRoutes } from './routes/channels.js';
 import { driveRoutes } from './routes/drive.js';
+import { googleDriveRoutes } from './routes/google-drive.js';
 import { shareRoutes } from './routes/shares.js';
 import { tagRoutes } from './routes/tags.js';
 import { uploadRoutes } from './routes/uploads.js';
@@ -64,6 +65,7 @@ export async function buildServer() {
   await app.register(botRoutes);
   await app.register(uploadRoutes);
   await app.register(driveRoutes);
+  await app.register(googleDriveRoutes);
   await app.register(tagRoutes);
   await app.register(shareRoutes);
 

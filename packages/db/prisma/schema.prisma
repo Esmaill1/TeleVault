@@ -24,8 +24,10 @@ model User {
   folders          Folder[]
   files            File[]
   tags             Tag[]
-  shareLinks       ShareLink[]
-  uploadSessions   UploadSession[]
+  shareLinks         ShareLink[]
+  uploadSessions     UploadSession[]
+  googleDriveAccount GoogleDriveAccount?
+  transferJobs       TransferJob[]
 }
 
 model StorageChannel {
@@ -188,4 +190,57 @@ model UploadSession {
   tempDir          String
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+}
+
+model GoogleDriveAccount {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email                 String
+  encryptedAccessToken  String
+  encryptedRefreshToken String
+  tokenExpiresAt        DateTime
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model TransferJob {
+  id               String            @id @default(cuid())
+  userId           String
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storageChannelId String
+  targetFolderId   String?
+  status           String            @default("QUEUED")
+  totalFiles       Int               @default(0)
+  completedFiles   Int               @default(0)
+  failedFiles      Int               @default(0)
+  totalBytes       BigInt            @default(0)
+  transferredBytes BigInt            @default(0)
+  currentFileName  String?
+  error            String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  items            TransferJobItem[]
+
+  @@index([userId, createdAt])
+}
+
+model TransferJobItem {
+  id              String      @id @default(cuid())
+  jobId           String
+  job             TransferJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  googleFileId    String
+  name            String
+  mimeType        String
+  sizeBytes       BigInt      @default(0)
+  targetFolderId  String?
+  status          String      @default("PENDING")
+  progressPercent Int         @default(0)
+  televaultFileId String?
+  error           String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([jobId, status])
 }

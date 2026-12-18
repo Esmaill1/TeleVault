@@ -91,6 +91,34 @@ export async function verifyShareUnlockJwt(
   }
 }
 
+export async function signGoogleOAuthState(
+  data: { userId: string; returnTo: string },
+  secret: string,
+): Promise<string> {
+  const key = new TextEncoder().encode(secret);
+  return new SignJWT({ sub: data.userId, returnTo: data.returnTo, scope: 'google_oauth' })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('10m')
+    .sign(key);
+}
+
+export async function verifyGoogleOAuthState(
+  token: string,
+  secret: string,
+): Promise<{ userId: string; returnTo: string }> {
+  const key = new TextEncoder().encode(secret);
+  const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] });
+  if (
+    payload.scope !== 'google_oauth' ||
+    typeof payload.sub !== 'string' ||
+    typeof payload.returnTo !== 'string'
+  ) {
+    throw new Error('Invalid Google OAuth state');
+  }
+  return { userId: payload.sub, returnTo: payload.returnTo };
+}
+
 export async function hashPassword(plain: string): Promise<string> {
   return bcrypt.hash(plain, 10);
 }

@@ -97,6 +97,15 @@ TeleVault gives you a modern multi-user cloud drive interface (folders, instant 
    - `API_INTERNAL_URL` = `https://televault-api.onrender.com`
 4. Deploy, then copy your `https://*.vercel.app` URL into `CORS_ORIGIN` on Render.
 
+### 4. (Optional) Google Drive → Telegram Transfer Setup
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
+2. Configure **OAuth consent screen** (External → add your Google account under Test Users if in Testing mode).
+3. Create **Credentials → OAuth client ID → Web application** and add Authorized Redirect URIs:
+   - Local dev: `http://localhost:4000/api/integrations/google/callback`
+   - Production (Render): `https://<your-render-api>.onrender.com/api/integrations/google/callback`
+4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` on your API (`.env` / Render env vars).
+5. Open **Google Drive** in the TeleVault sidebar, connect your Google account, pick files or folders, and click **Transfer Selected**.
+
 ---
 
 ## Scripts

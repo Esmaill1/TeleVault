@@ -8,6 +8,7 @@ import {
   ArrowDownUp,
   Bot,
   Clock,
+  CloudDownload,
   FolderPlus,
   HardDrive,
   LayoutGrid,
@@ -139,6 +140,7 @@ export function DriveShell({ children }: { children: ReactNode }) {
     { href: '/recent', label: 'Recent', icon: Clock },
     { href: '/starred', label: 'Starred', icon: Star },
     { href: '/shared', label: 'Shared Links', icon: Link2 },
+    { href: '/import', label: 'Google Drive', icon: CloudDownload },
     { href: '/trash', label: 'Trash', icon: Trash2 },
   ];
 

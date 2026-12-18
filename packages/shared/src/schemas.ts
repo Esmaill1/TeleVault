@@ -137,6 +137,27 @@ export const InitUploadSchema = z.object({
   storageChannelId: z.string().optional(),
 });
 
+// --- Google Drive Import ---
+export const GoogleAuthUrlSchema = z.object({
+  returnTo: z.string().trim().optional(),
+});
+
+export const StartGoogleTransferSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1),
+        name: z.string().trim().min(1).max(255),
+        mimeType: z.string().trim().min(1).max(255),
+        sizeBytes: z.string().optional(),
+      }),
+    )
+    .min(1)
+    .max(200),
+  targetFolderId: z.string().nullable().optional().default(null),
+  storageChannelId: z.string().optional(),
+});
+
 // --- Serialized DTOs ---
 export interface UserDto {
   id: string;
@@ -307,4 +328,52 @@ export interface UploadStatusDto {
   totalParts: number;
   file?: FileDto;
   error?: string;
+}
+
+export interface GoogleStatusDto {
+  configured: boolean;
+  connected: boolean;
+  email: string | null;
+  callbackUrl: string;
+}
+
+export interface GoogleDriveItemDto {
+  id: string;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+  isWorkspaceFile: boolean;
+  exportLabel: string | null;
+  sizeBytes: string | null;
+  modifiedTime: string | null;
+  thumbnailLink: string | null;
+}
+
+export interface TransferJobItemDto {
+  id: string;
+  googleFileId: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: string;
+  targetFolderId: string | null;
+  status: string;
+  progressPercent: number;
+  televaultFileId: string | null;
+  error: string | null;
+}
+
+export interface TransferJobDto {
+  id: string;
+  status: string;
+  targetFolderId: string | null;
+  totalFiles: number;
+  completedFiles: number;
+  failedFiles: number;
+  totalBytes: string;
+  transferredBytes: string;
+  currentFileName: string | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: TransferJobItemDto[];
 }

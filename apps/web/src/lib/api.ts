@@ -1,16 +1,20 @@
 import type {
   BotWorkerDto,
+  BreadcrumbItem,
   BrowseResponseDto,
   ChannelDto,
   DriveStatsDto,
   FileCategory,
   FileDto,
   FolderDto,
+  GoogleDriveItemDto,
+  GoogleStatusDto,
   PublicShareInfoDto,
   SearchResponseDto,
   ShareLinkDto,
   TagDto,
   TelegramDialogChannelDto,
+  TransferJobDto,
   UploadInitResponseDto,
   UploadStatusDto,
   UserDto,
@@ -378,4 +382,38 @@ export const api = {
     apiFetch<UploadStatusDto>(`/api/uploads/${uploadId}/status`),
   abortUpload: (uploadId: string) =>
     apiFetch<{ ok: boolean }>(`/api/uploads/${uploadId}`, { method: 'DELETE' }),
+
+  // Google Drive Import
+  getGoogleStatus: () => apiFetch<GoogleStatusDto>('/api/integrations/google/status'),
+  getGoogleAuthUrl: (returnTo?: string) =>
+    apiFetch<{ url: string }>('/api/integrations/google/auth-url', {
+      method: 'POST',
+      body: JSON.stringify({ returnTo }),
+    }),
+  disconnectGoogle: () =>
+    apiFetch<{ ok: boolean }>('/api/integrations/google/disconnect', { method: 'DELETE' }),
+  listGoogleFiles: (params: { folderId?: string; q?: string; pageToken?: string } = {}) => {
+    const sp = new URLSearchParams();
+    if (params.folderId) sp.set('folderId', params.folderId);
+    if (params.q) sp.set('q', params.q);
+    if (params.pageToken) sp.set('pageToken', params.pageToken);
+    return apiFetch<{
+      items: GoogleDriveItemDto[];
+      nextPageToken: string | null;
+      breadcrumbs: BreadcrumbItem[];
+    }>(`/api/integrations/google/files?${sp.toString()}`);
+  },
+  startGoogleTransfer: (payload: {
+    items: Array<{ id: string; name: string; mimeType: string; sizeBytes?: string }>;
+    targetFolderId: string | null;
+  }) =>
+    apiFetch<{ job: TransferJobDto }>('/api/integrations/google/transfers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listGoogleTransfers: () => apiFetch<{ jobs: TransferJobDto[] }>('/api/integrations/google/transfers'),
+  cancelGoogleTransfer: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/integrations/google/transfers/${id}/cancel`, {
+      method: 'POST',
+    }),
 };

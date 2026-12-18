@@ -38,6 +38,9 @@ const EnvSchema = z.object({
     .optional()
     .transform((v) => v === 'true'),
   COOKIE_SAME_SITE: z.preprocess(emptyToUndefined, z.enum(['lax', 'none', 'strict']).optional()),
+  GOOGLE_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  GOOGLE_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  GOOGLE_REDIRECT_URI: z.preprocess(emptyToUndefined, z.string().url().optional()),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
@@ -60,6 +63,22 @@ export function getEnv(): AppEnv {
 
 export function getCookieSameSite(env = getEnv()): 'lax' | 'none' | 'strict' {
   return env.COOKIE_SAME_SITE ?? (env.COOKIE_SECURE ? 'none' : 'lax');
+}
+
+export function getGoogleOAuthConfig(env = getEnv()): {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+} | null {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    return null;
+  }
+  return {
+    clientId: env.GOOGLE_CLIENT_ID,
+    clientSecret: env.GOOGLE_CLIENT_SECRET,
+    redirectUri:
+      env.GOOGLE_REDIRECT_URI ?? `http://localhost:${env.API_PORT}/api/integrations/google/callback`,
+  };
 }
 
 export function requireTelegramCreds(env = getEnv()): { apiId: number; apiHash: string } {
