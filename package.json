@@ -1,0 +1,27 @@
+{
+  "name": "televault",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build -w @televault/shared && npm run build -w @televault/db",
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev -w @televault/api\" \"npm run dev -w @televault/web\"",
+    "build": "npm run build:packages && npm run build -w @televault/api && npm run build -w @televault/web",
+    "typecheck": "npm run typecheck -w @televault/shared && npm run typecheck -w @televault/db && npm run typecheck -w @televault/api && npm run typecheck -w @televault/web",
+    "test": "npm run test -w @televault/shared && npm run test -w @televault/api",
+    "db:generate": "npx prisma generate --schema=packages/db/prisma/schema.prisma",
+    "db:migrate": "npx prisma migrate dev --schema=packages/db/prisma/schema.prisma",
+    "db:migrate:deploy": "npx prisma migrate deploy --schema=packages/db/prisma/schema.prisma",
+    "db:push": "npx prisma db push --schema=packages/db/prisma/schema.prisma",
+    "db:studio": "npx prisma studio --schema=packages/db/prisma/schema.prisma"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "concurrently": "^9.1.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.2.0"
+  }
+}

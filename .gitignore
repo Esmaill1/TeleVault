@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.next/
+.env
+.env.local
+.env.*.local
+.uploads-tmp/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+.turbo/
+coverage/
+tsconfig.tsbuildinfo

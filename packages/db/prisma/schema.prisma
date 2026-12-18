@@ -1,0 +1,191 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String           @id @default(cuid())
+  telegramUserId   BigInt           @unique
+  username         String?
+  firstName        String?
+  lastName         String?
+  phoneHash        String?
+  isPremium        Boolean          @default(false)
+  encryptedSession String
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  channels         StorageChannel[]
+  botWorkers       BotWorker[]
+  folders          Folder[]
+  files            File[]
+  tags             Tag[]
+  shareLinks       ShareLink[]
+  uploadSessions   UploadSession[]
+}
+
+model StorageChannel {
+  id                String             @id @default(cuid())
+  userId            String
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  telegramChannelId BigInt
+  accessHash        String
+  title             String
+  isDefault         Boolean            @default(false)
+  createdAt         DateTime           @default(now())
+
+  botAccesses       BotChannelAccess[]
+  files             File[]
+
+  @@unique([userId, telegramChannelId])
+}
+
+model BotWorker {
+  id             String             @id @default(cuid())
+  userId         String
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botUserId      BigInt
+  username       String
+  encryptedToken String
+  encryptedSess  String?
+  isActive       Boolean            @default(true)
+  floodWaitUntil DateTime?
+  lastUsedAt     DateTime?
+  createdAt      DateTime           @default(now())
+
+  channelAccess  BotChannelAccess[]
+
+  @@unique([userId, botUserId])
+}
+
+model BotChannelAccess {
+  id               String         @id @default(cuid())
+  botWorkerId      String
+  botWorker        BotWorker      @relation(fields: [botWorkerId], references: [id], onDelete: Cascade)
+  storageChannelId String
+  storageChannel   StorageChannel @relation(fields: [storageChannelId], references: [id], onDelete: Cascade)
+  botAccessHash    String
+
+  @@unique([botWorkerId, storageChannelId])
+}
+
+model Folder {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentId  String?
+  parent    Folder?   @relation("FolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  Folder[]  @relation("FolderTree")
+  name      String
+  isStarred Boolean   @default(false)
+  trashedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  files     File[]
+
+  @@index([userId, parentId, trashedAt])
+}
+
+model File {
+  id               String         @id @default(cuid())
+  userId           String
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storageChannelId String
+  storageChannel   StorageChannel @relation(fields: [storageChannelId], references: [id])
+  folderId         String?
+  folder           Folder?        @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  name             String
+  extension        String?
+  mimeType         String
+  category         String
+  sizeBytes        BigInt
+  sha256           String?
+  thumbnailDataUrl String?
+
+  isStarred        Boolean        @default(false)
+  trashedAt        DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  parts            FilePart[]
+  tags             FileTag[]
+  shareLinks       ShareLink[]
+
+  @@index([userId, folderId, trashedAt])
+  @@index([userId, category, trashedAt])
+  @@index([userId, isStarred, trashedAt])
+  @@index([userId, name])
+}
+
+model FilePart {
+  id                String   @id @default(cuid())
+  fileId            String
+  file              File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  partIndex         Int
+  telegramMessageId Int
+  sizeBytes         BigInt
+  offsetStart       BigInt
+  offsetEnd         BigInt
+  createdAt         DateTime @default(now())
+
+  @@unique([fileId, partIndex])
+}
+
+model Tag {
+  id     String    @id @default(cuid())
+  userId String
+  user   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name   String
+  color  String    @default("#2563eb")
+  files  FileTag[]
+
+  @@unique([userId, name])
+}
+
+model FileTag {
+  fileId String
+  file   File   @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  tagId  String
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([fileId, tagId])
+}
+
+model ShareLink {
+  id            String    @id @default(cuid())
+  token         String    @unique
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fileId        String
+  file          File      @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  passwordHash  String?
+  expiresAt     DateTime?
+  maxDownloads  Int?
+  downloadCount Int       @default(0)
+  isRevoked     Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+}
+
+model UploadSession {
+  id               String   @id @default(cuid())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storageChannelId String
+  folderId         String?
+  fileName         String
+  mimeType         String
+  totalSize        BigInt
+  chunkSize        Int
+  totalChunks      Int
+  receivedChunks   String   @default("[]")
+  status           String   @default("ACTIVE")
+  tempDir          String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
